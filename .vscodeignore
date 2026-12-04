@@ -1,4 +1,5 @@
 src/**
+dist/*.test.js
 handoff/**
 node_modules/**
 out/**
