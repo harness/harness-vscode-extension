@@ -33,7 +33,7 @@ A VS Code sidebar extension that surfaces Harness pipeline execution (CI, CD, ST
 | `src/api/userGroups.ts` | Approver group scope parsing (`account.` / `org.` prefixes) and display labels for built-in groups |
 | `src/api/rerunService.ts` | Re-runs a pipeline via the retry API (inputSet YAML + first-stage `retryStages` + `runAllStages`) |
 | `src/api/abortService.ts` | Aborts a running execution via interrupt API (`AbortAll` / `UserMarkedFailure`) |
-| `src/api/stoScan.ts` | Parses STO scanner vulnerability counts from the execution graph (no API call) |
+| `src/api/stoService.ts` / `src/api/stoScan.ts` | Read execution-level STO counts and join scanner metadata |
 | `src/api/userService.ts` | Fetches current user + checks group membership |
 | `src/api/settingsService.ts` | Reusable Harness Settings API reader (`getSetting`, `fetchBooleanSetting`, `getBooleanSetting`); 5s timeout, errors → `null`/`false` |
 | `src/ai/aidaAvailability.ts` | Admin gate for native Harness AI (`aida` setting): fail-closed, background retry with backoff, `AIDA_STATUS` to webview |
@@ -119,7 +119,7 @@ Follows the Harness CLI (`pkg/logstream`). A step's log units come from
 - `STEP_LOGS_OPENED_IN_TAB` — Log opened in editor (not inline)
 - `RERUN_SUCCESS` / `RERUN_CANCELLED` / `RERUN_ERROR` — Re-run outcome (success carries `newPlanExecutionId`)
 - `ABORT_SUCCESS` / `ABORT_CANCELLED` / `ABORT_ERROR` — Abort outcome
-- `STO_SCAN` — Security tab scan summary (parsed from execution graph)
+- `STO_SCAN` — Execution-scoped STO summary or unavailable result for the Security tab
 
 **Webview → Host:**
 - `approval` — Approve/reject action (carries `planExecutionId`, `nodeId`, `approvalInstanceId`, `action`)
@@ -156,12 +156,11 @@ Follows the Harness CLI (`pkg/logstream`). A step's log units come from
 
 #### Detail Tabs (enhanced theme)
 The detail card has module-driven tabs, switched via `state.activeDetailTab`
-(resets to `pipeline` on navigation). All parse data already in webview state —
-no extra API calls.
+(resets to `pipeline` on navigation). Other tabs use execution data already in webview state.
 - **Pipeline** — default stage/step tree.
 - **Build** (`mi.ci`) — `parseBuild()`: repo, branch (+ PR), commits, image/SBOM artifacts (`pipelineCIInfo`, with `stepArtifacts` fallback).
 - **Deploy** (`mi.cd`) — `parseDeploy()`: per CD stage (`layoutNodeMap` `module === 'cd'`) — services + manifests, environments, skip reasons.
-- **Security** (`mi.sto` / parsed scan) — `parseStoScan()` (host-side): per-severity tiles + new-vuln deltas; badge shows new critical+high.
+- **Security** — loads STO results independently for the selected execution. Per-severity tiles and the new critical + high badge use execution-wide API counts, not a sum of scanners.
 
 ---
 

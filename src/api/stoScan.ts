@@ -21,85 +21,127 @@ const STO_STEP_TYPES: Record<string, string> = {
   CustomIngest: 'Custom Ingest', Security: 'Custom Scan',
 };
 
-const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
-type Sev = typeof SEVERITIES[number];
+export const STO_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
+type Severity = typeof STO_SEVERITIES[number];
 
-const n = (v: unknown): number => parseInt(String(v ?? ''), 10) || 0;
-
-export interface SevCount { total: number; new: number; }
+export type StoSeverityCounts = Partial<Record<Severity | 'active' | 'ignored', number>>;
+export interface StoIssueCounts {
+  totalActive?: number;
+  totalRemediated?: number;
+  totalExempted?: number;
+  totalPending?: number;
+  totalPartiallyExempted?: number;
+  totalRejected?: number;
+  new?: StoSeverityCounts;
+  existing?: StoSeverityCounts;
+  remediated?: StoSeverityCounts;
+}
+export interface StoStepRecord { scanId: string; scanToolName?: string; scanTool?: string; }
+export interface StoScanRecord {
+  id: string;
+  status?: string;
+  productPrettyName?: string;
+  productName?: string;
+  metadata?: { scannerConsoleUrl?: string };
+}
 export interface StoScanner {
-  name: string; stepType: string; total: number; new: number; status: string; consoleUrl?: string;
+  scanId?: string;
+  name: string;
+  status?: string;
+  total?: number;
+  new?: number;
+  consoleUrl?: string;
 }
 export interface StoScanSummary {
-  scanId: string;
-  skipped?: boolean;
-  running?: boolean;
-  tools: string[];
-  critical: SevCount; high: SevCount; medium: SevCount; low: SevCount; info: SevCount; exempted: SevCount;
+  counts?: StoIssueCounts;
   scanners: StoScanner[];
-  stoUrl?: string;
+  recorded: boolean;
+}
+export type StoResult = { state: 'loaded'; summary: StoScanSummary } | { state: 'unavailable' };
+
+export const knownCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+export function addKnownCounts(a?: number, b?: number): number | undefined {
+  const left = knownCount(a), right = knownCount(b);
+  return left === undefined || right === undefined ? undefined : knownCount(left + right);
 }
 
-/** Returns null when the execution has no STO scanner steps at all. */
-export function parseStoScan(
-  graph: ExecutionGraph | null | undefined,
-  planExecutionId: string,
-  stoUrl?: string,
-): StoScanSummary | null {
-  const nodes = Object.values(graph?.nodeMap ?? {});
-  const stoNodes = nodes.filter(node => node.stepType && node.stepType in STO_STEP_TYPES);
-  if (stoNodes.length === 0) return null;
-
-  const zero = (): SevCount => ({ total: 0, new: 0 });
-  const sum: Record<Sev | 'exempted', SevCount> = {
-    critical: zero(), high: zero(), medium: zero(), low: zero(), info: zero(), exempted: zero(),
-  };
-  const scanners: StoScanner[] = [];
-  const tools = new Set<string>();
-  let anyOutput = false, anyRunning = false, scanId = '';
-
-  for (const node of stoNodes) {
-    const status = String(node.status ?? '').toUpperCase();
-    if (status === 'RUNNING' || status === 'ASYNC_WAITING') anyRunning = true;
-
-    // Real path — NOT outcomeDocuments. Read defensively: skipped/running/
-    // failed-before-output nodes may have outcomes: {} or none.
-    const vars = node.outcomes?.output?.outputVariables;
-    const name = STO_STEP_TYPES[node.stepType as string] ?? node.stepType!;
-
-    if (!vars) {
-      // Scanner ran/queued but no counts yet (running, skipped, failed-before-output)
-      scanners.push({ name, stepType: node.stepType!, total: 0, new: 0, status });
-      continue;
-    }
-    anyOutput = true;
-    tools.add(name);
-    if (!scanId && vars.JOB_ID) scanId = vars.JOB_ID;
-
-    for (const sev of SEVERITIES) {
-      const key = sev.toUpperCase();
-      sum[sev].total += n(vars[key]);
-      sum[sev].new += n(vars[`NEW_${key}`]);
-    }
-    // "Exempted" tile ← IGNORED counts (sto_steps.md never documents this mapping)
-    sum.exempted.total += n(vars.IGNORED);
-    sum.exempted.new += n(vars.NEW_IGNORED);
-
-    const total = SEVERITIES.reduce((t, s) => t + n(vars[s.toUpperCase()]), 0);
-    const isNew = SEVERITIES.reduce((t, s) => t + n(vars[`NEW_${s.toUpperCase()}`]), 0);
-    scanners.push({
-      name, stepType: node.stepType!, total, new: isNew, status,
-      consoleUrl: vars.SCANNER_CONSOLE_URL || undefined,
-    });
+export function severityCounts(counts: StoIssueCounts | undefined, severity: Severity | 'exempted') {
+  if (severity === 'exempted') {
+    return { total: knownCount(counts?.totalExempted), new: knownCount(counts?.new?.ignored) };
   }
+  const added = knownCount(counts?.new?.[severity]);
+  return { total: addKnownCounts(added, counts?.existing?.[severity]), new: added };
+}
 
+export function executionCounts(counts: StoIssueCounts | undefined) {
+  const active = knownCount(counts?.totalActive);
+  const newActive = knownCount(counts?.new?.active);
   return {
-    scanId: scanId || planExecutionId,
-    skipped: !anyOutput && !anyRunning,
-    running: anyRunning,
-    tools: [...tools],
-    ...sum,
-    scanners,
-    stoUrl,
+    active,
+    total: addKnownCounts(active, counts?.totalExempted),
+    newActive,
+    newTotal: addKnownCounts(newActive, counts?.new?.ignored),
+    newCriticalHigh: addKnownCounts(counts?.new?.critical, counts?.new?.high),
   };
+}
+
+export function mapStoResults(
+  counts: StoIssueCounts | undefined, steps: StoStepRecord[], scans: StoScanRecord[],
+): StoScanSummary {
+  const stepsById = new Map(steps.filter(s => s?.scanId).map(s => [s.scanId, s]));
+  const scansById = new Map(scans.filter(s => s?.id).map(s => [s.id, s]));
+  const ids = new Set([...stepsById.keys(), ...scansById.keys()]);
+  const scanners = [...ids].map(scanId => {
+    const step = stepsById.get(scanId), scan = scansById.get(scanId);
+    return {
+      scanId,
+      name: step?.scanToolName || step?.scanTool || scan?.productPrettyName || scan?.productName || '',
+      status: scan?.status,
+      consoleUrl: scan?.metadata?.scannerConsoleUrl,
+    };
+  });
+  const hasFindings = [counts?.totalActive, counts?.totalExempted, counts?.totalRemediated,
+    ...[counts?.new, counts?.existing, counts?.remediated].flatMap(bucket => Object.values(bucket ?? {}))]
+    .some(value => (knownCount(value) ?? 0) > 0);
+  // Empty executions can return a counts object filled with zeros. A scan
+  // record (or actual findings) is what distinguishes that from a zero scan.
+  return { counts, scanners, recorded: ids.size > 0 || hasFindings };
+}
+
+function graphCount(vars: Record<string, string> | undefined, prefix: string): number | undefined {
+  return STO_SEVERITIES.reduce<number | undefined>((total, severity) => {
+    const value = vars?.[`${prefix}${severity.toUpperCase()}`];
+    return addKnownCounts(total, value?.trim() ? Number(value) : undefined);
+  }, 0);
+}
+
+/** The API doesn't supply legacy per-scanner counts or pre-ingestion step
+ * statuses. Preserve explicit graph evidence, never using it for rollups. */
+export function scannerDetails(summary: StoScanSummary, graph: Pick<ExecutionGraph, 'nodeMap'> | null | undefined) {
+  const apiScanners = new Map(summary.scanners.map(s => [s.scanId, s]));
+  const legacy: StoScanner[] = [];
+  for (const node of Object.values(graph?.nodeMap ?? {})) {
+    const vars = node.outcomes?.output?.outputVariables;
+    const scanId = vars?.JOB_ID || undefined;
+    const api = scanId ? apiScanners.get(scanId) : undefined;
+    const graphName = node.stepType && Object.prototype.hasOwnProperty.call(STO_STEP_TYPES, node.stepType)
+      ? STO_STEP_TYPES[node.stepType] : undefined;
+    if (!api && !graphName) continue;
+    const details: StoScanner = {
+      scanId,
+      name: api?.name || graphName || '',
+      status: api?.status || node.status,
+      total: graphCount(vars, ''),
+      new: graphCount(vars, 'NEW_'),
+      consoleUrl: api?.consoleUrl || vars?.SCANNER_CONSOLE_URL || undefined,
+    };
+    if (api && scanId) apiScanners.set(scanId, details);
+    else legacy.push(details);
+  }
+  const scanners = [...apiScanners.values(), ...legacy];
+  const running = scanners.some(s => ['RUNNING', 'ASYNC_WAITING'].includes(s.status?.toUpperCase() ?? ''));
+  const skipped = scanners.length > 0 && scanners.every(s => s.status?.toUpperCase() === 'SKIPPED');
+  return { scanners, running, skipped };
 }

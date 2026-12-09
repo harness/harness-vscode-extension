@@ -14,7 +14,6 @@ import { applySSCA, summariseSSCA } from '../features/sscaAnnotations';
 // AIDA imports - disabled (endpoint 404)
 // import { getAidaRca } from '../api/aidaService';
 import { getBuildCost } from '../api/ccmService';
-import { parseStoScan } from '../api/stoScan';
 import { approvalInstanceIdFromNode } from '../api/approvalInstances';
 import { canCurrentUserApprove } from '../api/userService';
 import { formatUserGroupLabel } from '../api/userGroups';
@@ -74,24 +73,6 @@ export async function dispatchModules(
     } catch (e) {
       logger.error('Harness', 'CD dispatch error:', e);
     }
-  }
-
-  // STO: vulnerability counts parsed from the execution graph (NOT the issues API).
-  // executionGraph is already in hand — no fetch. The per-CVE issue list lives
-  // behind /sto/api/v1/issues (getStoFindings/applySTO, still disabled) and is a
-  // separate concern; this only surfaces the aggregate severity counts + deltas.
-  try {
-    // STO deep-link shares the execution URL but ends in /security instead of
-    // /pipeline (e.g. .../deployments/{planExecutionId}/security).
-    const stoUrl = harnessUrl
-      ? harnessUrl.replace(/\/pipeline$/, '/security')
-      : undefined;
-    const stoScan = parseStoScan(executionGraph, planExecutionId, stoUrl);
-    if (stoScan) {
-      webview.send({ type: 'STO_SCAN', planExecutionId, stoScan });
-    }
-  } catch (e) {
-    logger.error('Harness', 'STO scan parse error:', e);
   }
 
   // TI: test results + flaky flags

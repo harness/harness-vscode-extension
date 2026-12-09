@@ -165,7 +165,7 @@ HarnessClient.getPipelines()
 Execution Dispatcher
   • Parse execution details
   • Extract logs
-  • Analyze STO/TI/SSCA results
+  • Analyze TI/SSCA results
        ↓
 WebviewBridge.send()
        ↓
@@ -174,6 +174,8 @@ Webview (React)
   • Display execution details
   • Show annotations
 ```
+
+The enhanced Security tab uses the authenticated STO client to load counts and scanner status for the selected execution independently of pipeline details. Running executions refresh at a bounded rate; navigation cancels old requests, and late results cannot update another execution.
 
 ### 3. **User Action Flow (Approval/Rerun/Abort)**
 
@@ -280,7 +282,8 @@ Each service handles a specific domain:
 - **ApprovalInstances / UserGroups**: Instance lookup URLs; approver group scope and display labels
 - **RerunService**: Triggers pipeline re-runs
 - **AbortService**: Aborts/marks executions as failed
-- **StoService/SscaService**: Security scanning data
+- **StoService**: Execution-level STO counts and scanner metadata
+- **SscaService**: Supply chain scanning data
 - **TiService**: Test Intelligence data
 - **UserService**: User permissions & account info
 

@@ -3,7 +3,9 @@ import { SecretStore } from './auth/secretStore';
 import { runOnboardingIfNeeded, runOnboarding, runWorkspaceSetup, runWorkspaceOverride, runEnvVarOnboarding } from './auth/onboarding';
 import { ConfigManager, HarnessConfig } from './config/configManager';
 import { readEnvCredentials } from './auth/envCredentials';
-import { HarnessClient } from './api/harnessClient';
+import { HarnessApiError, HarnessClient } from './api/harnessClient';
+import { getExecutionSto } from './api/stoService';
+import { ExecutionStoLoader } from './pipeline/executionStoLoader';
 import { PipelinePoller } from './pipeline/pipelinePoller';
 import { SidebarProvider } from './ui/sidebarProvider';
 import { WebviewBridge } from './ui/webviewBridge';
@@ -244,6 +246,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let poller: PipelinePoller | undefined;
   let currentClient: HarnessClient | null = null;
   let currentConfig = await configManager.getConfig();
+  let detailFetchGeneration = 0;
+  const executionSto = new ExecutionStoLoader(
+    (id, signal) => {
+      if (!currentClient || !currentConfig) throw new Error('STO client not configured');
+      return getExecutionSto(currentClient, currentConfig, id, signal);
+    },
+    result => bridge.send({ type: 'STO_SCAN', ...result }),
+    error => logger.warn('STO', 'Execution security results unavailable',
+      error instanceof HarnessApiError ? { status: error.status } : {}),
+  );
+  context.subscriptions.push({ dispose: () => executionSto.clear() });
 
   // ── FME Client (Feature Management) ───────────────
   // Initialize BEFORE sidebar so theme variation is ready when webview loads
@@ -323,6 +336,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   async function startPoller(): Promise<void> {
+    executionSto.clear();
+    detailFetchGeneration++;
     poller?.dispose();
     poller = undefined;
     currentClient = null;
@@ -492,6 +507,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       await fetchExecutionHistory(currentConfig, bridge, m.page ?? 0, m.filter ?? 'all', m.pageSize ?? 15, m.pipelineId, m.range ?? 'LAST_24_HOURS');
+    } else if (m.type === 'loadExecutionSto') {
+      const request = msg as { requestId?: number; terminal?: boolean };
+      if (m.planExecutionId && typeof request.requestId === 'number') {
+        executionSto.update({ planExecutionId: m.planExecutionId, requestId: request.requestId }, request.terminal === true);
+      }
+    } else if (m.type === 'clearExecutionSto') {
+      executionSto.clear();
     } else if (m.type === 'fetchExecutionDetail') {
       logger.debug('Extension', 'fetchExecutionDetail message received', { planExecutionId: m.planExecutionId, hasConfig: !!currentConfig });
       if (!currentConfig || !m.planExecutionId) {
@@ -499,10 +521,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       stopAllLogStreams(); // switching detail executions invalidates any step tails from the previous one
+      const generation = ++detailFetchGeneration;
       await fetchExecutionDetail(currentConfig, bridge, diagnostics, m.planExecutionId);
-      // Register with poller for continuous updates if execution is running
-      if (poller) {
-        poller.setDetailExecution(m.planExecutionId);
+      // A slower, older selection must not take over refreshes for the current one.
+      if (generation === detailFetchGeneration) {
+        poller?.setDetailExecution(m.planExecutionId);
       }
     } else if (m.type === 'fetchStepLogs') {
       if (!currentConfig) {
@@ -533,6 +556,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         view: msg.view
       });
     } else if (m.type === 'clearExecution') {
+      detailFetchGeneration++;
       // Clear tracked execution when user navigates away from execution detail
       logger.debug('Extension', 'Clearing tracked execution (user navigated away)');
       currentViewedExecution = null;
@@ -1594,7 +1618,7 @@ async function fetchExecutionDetail(
       hasGraph: !!executionGraph
     });
 
-    // Dispatch modules to detect approvals, STO, TI, etc.
+    // Dispatch modules to detect approvals, TI, etc.
     await dispatchModules(
       execution,
       executionGraph ?? null,

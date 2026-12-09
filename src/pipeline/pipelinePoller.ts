@@ -241,10 +241,11 @@ export class PipelinePoller implements vscode.Disposable {
       let anyRunning = false;
 
       // Poll detail execution if one is being viewed (independent of git context)
-      if (this.detailExecutionId) {
+      const polledDetailId = this.detailExecutionId;
+      if (polledDetailId) {
         try {
           const detailResp = await this.client.get<ExecutionDetailResponse>(
-            `/pipeline/api/pipelines/execution/v2/${this.detailExecutionId}`,
+            `/pipeline/api/pipelines/execution/v2/${polledDetailId}`,
             { renderFullBottomGraph: 'true' }
           );
 
@@ -299,7 +300,7 @@ export class PipelinePoller implements vscode.Disposable {
             }
 
             // If detail execution became terminal, stop tracking it
-            if (isTerminal) {
+            if (isTerminal && this.detailExecutionId === polledDetailId) {
               this.clearDetailExecution();
             } else {
               anyRunning = true; // Keep polling active
