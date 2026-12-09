@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-## [0.1.13]
-
 ### Changed
 - Updated the bundled HTTP and YAML dependencies (`undici` and `js-yaml`) and refreshed the build and packaging dependencies.
 - Excluded compiled test bundles from the VSIX.
