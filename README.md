@@ -30,7 +30,7 @@ Re-run a finished execution with its original inputs in one click, or abort a ru
 Drill into an execution with dedicated detail tabs:
 - **Build** — repository, branch (and PR), commits, and published image/SBOM artifacts.
 - **Deploy** — per-stage services (with manifests) and environments, plus skip reasons.
-- **Security** — STO scanner results with per-severity tiles and new-vulnerability deltas, parsed straight from the execution.
+- **Security** — STO scanner results, per-severity counts, and new findings for the selected execution.
 
 ### 🤖 **Harness AI Chat**
 Ask Harness Intelligence directly in your IDE. Opens in a side-by-side panel with streaming markdown responses, session history, pipeline-context awareness, and MCP connector status — the same experience as the Harness web chat, tuned for developers.

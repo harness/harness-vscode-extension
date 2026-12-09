@@ -11,6 +11,12 @@ export class HarnessApiError extends Error {
   }
 }
 
+interface ReadOptions {
+  signal?: AbortSignal;
+  retryRateLimit?: boolean;
+  allowEmptyBody?: boolean;
+}
+
 export class HarnessClient {
   constructor(private readonly config: HarnessConfig) {}
 
@@ -32,8 +38,8 @@ export class HarnessClient {
     return `${this.config.baseUrl}${path}?${qs}`;
   }
 
-  async get<T>(path: string, params: Record<string, string> = {}): Promise<T> {
-    return this.request<T>('GET', this.url(path, params));
+  async get<T>(path: string, params: Record<string, string> = {}, options?: ReadOptions): Promise<T> {
+    return this.request<T>('GET', this.url(path, params), undefined, 0, options);
   }
 
   async post<T>(path: string, body: unknown, params: Record<string, string> = {}): Promise<T> {
@@ -41,26 +47,26 @@ export class HarnessClient {
   }
 
   private async request<T>(
-    method: string, url: string, body?: unknown, attempt = 0
+    method: string, url: string, body?: unknown, attempt = 0, options?: ReadOptions
   ): Promise<T> {
-    // Add timeout to prevent hanging forever on slow/stuck requests
+    // A caller can supply a deadline shared across a batch of requests.
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s timeout
+    const timeoutId = options?.signal ? undefined : setTimeout(() => controller.abort(), 30000);
 
     try {
       const res = await fetch(url, {
         method,
         headers: this.headers,
         body: body ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
+        signal: options?.signal ?? controller.signal,
       });
 
       clearTimeout(timeoutId);
 
-      if (res.status === 429 && attempt < 3) {
+      if (res.status === 429 && attempt < 3 && options?.retryRateLimit !== false) {
         const wait = parseInt(res.headers.get('Retry-After') ?? '5', 10);
         await new Promise(r => setTimeout(r, wait * 1000));
-        return this.request<T>(method, url, body, attempt + 1);
+        return this.request<T>(method, url, body, attempt + 1, options);
       }
 
       if (res.status === 401) {
@@ -74,11 +80,15 @@ export class HarnessClient {
         throw new HarnessApiError(`HTTP ${res.status}: ${text.slice(0, 200)}`, res.status, url);
       }
 
+      if (options?.allowEmptyBody) {
+        const text = await res.text();
+        return (text.trim() ? JSON.parse(text) : null) as T;
+      }
       return res.json() as Promise<T>;
     } catch (err) {
       clearTimeout(timeoutId);
       if ((err as Error).name === 'AbortError') {
-        throw new HarnessApiError('Request timeout after 30s', 408, url);
+        throw new HarnessApiError(options?.signal ? 'Request cancelled or timed out' : 'Request timeout after 30s', 408, url);
       }
       throw err;
     }

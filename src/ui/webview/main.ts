@@ -1,5 +1,9 @@
 // Webview renderer — browser context only, no vscode.* APIs
 import { listLayoutStages, stepsForStage } from '../../pipeline/executionModel';
+import { executionCounts, scannerDetails, severityCounts, type StoResult } from '../../api/stoScan';
+import type { ExecutionNode } from '../../api/types';
+import type { StoSelection, StoSelectionResult } from '../../pipeline/executionStoLoader';
+import { isCurrentStoResult, securityTabState } from './executionStoState';
 
 interface VsCodeApi { postMessage(msg: unknown): void; }
 declare function acquireVsCodeApi(): VsCodeApi;
@@ -69,14 +73,6 @@ function getStateFingerprint(): string {
       parts.push(`steps:${stepStatuses}`);
     }
 
-    // Add STO scan totals + new-vuln counts so the Security tab/badge re-renders
-    // when scan results arrive mid-run (status/steps may be unchanged that tick).
-    if (ex.stoScan) {
-      const s = ex.stoScan;
-      parts.push(`sto:${s.running ? 1 : 0}:${s.skipped ? 1 : 0}:` +
-        (['critical', 'high', 'medium', 'low', 'info', 'exempted'] as const)
-          .map(k => `${s[k].total}/${s[k].new}`).join(','));
-    }
   }
 
   // Add expanded state
@@ -205,6 +201,7 @@ interface UnitProgress {
 }
 
 interface GraphNode {
+  outcomes?: ExecutionNode['outcomes'];
   uuid?: string;
   name: string;
   identifier?: string;   // YAML step ID — the actual step name (e.g., "OWASP_1", "ShellScript_2")
@@ -231,22 +228,6 @@ interface ExecGraph {
   rootNodeId?: string;
   nodeMap?: Record<string, GraphNode>;
   nodeAdjacencyListMap?: Record<string, { children?: string[]; nextIds?: string[] }>;
-}
-
-// STO scan summary — parsed host-side (src/api/stoScan.ts) from the execution
-// graph and delivered via STO_SCAN. Kept in sync with that module's exports.
-interface SevCount { total: number; new: number; }
-interface StoScanner {
-  name: string; stepType: string; total: number; new: number; status: string; consoleUrl?: string;
-}
-interface StoScanSummary {
-  scanId: string;
-  skipped?: boolean;
-  running?: boolean;
-  tools: string[];
-  critical: SevCount; high: SevCount; medium: SevCount; low: SevCount; info: SevCount; exempted: SevCount;
-  scanners: StoScanner[];
-  stoUrl?: string;
 }
 
 interface ExecState {
@@ -277,7 +258,6 @@ interface ExecState {
   externalApprovals?: Record<string, { planExecutionId: string; nodeId: string; approvalType: 'Jira' | 'ServiceNow'; ticketId: string; ticketUrl?: string; projectKey?: string; issueType?: string; ticketType?: string; approvalCriteria?: string; rejectionCriteria?: string; stageIdentifier?: string }>;
   cost?:  { totalCost?: number; currency?: string; branchAvgCost?: number };
   sto?:   { count: number; critical: number; high: number; medium: number };
-  stoScan?: StoScanSummary;
   ti?:    { total: number; failed: number; flaky: number; selected: number };
   ssca?:  { flagged: number };
   cd?:    Array<{ environment: string; status: string }>;
@@ -485,6 +465,26 @@ function applyEffectiveTheme(): void {
   });
 }
 
+// STO is owned by the detail selection, not the live execution or history cache.
+let stoSelection: StoSelection | undefined;
+let stoResult: StoResult | undefined;
+let stoRequestId = 0;
+function syncExecutionSto(): void {
+  const ex = state.configured && state.viewMode === 'detail' && state.webviewTheme === 'enhanced' && state.detailExecId
+    ? state.executions.get(state.detailExecId) : undefined;
+  if (!ex) {
+    if (stoSelection) vscode.postMessage({ type: 'clearExecutionSto' });
+    stoSelection = undefined;
+    stoResult = undefined;
+    return;
+  }
+  if (stoSelection?.planExecutionId !== ex.planExecutionId) {
+    stoSelection = { planExecutionId: ex.planExecutionId, requestId: ++stoRequestId };
+    stoResult = undefined;
+  }
+  vscode.postMessage({ type: 'loadExecutionSto', ...stoSelection, terminal: ex.isTerminal });
+}
+
 // ── Message bus ────────────────────────────────────────────────────────────
 window.addEventListener('message', ({ data: msg }) => {
   switch (msg.type) {
@@ -673,8 +673,8 @@ window.addEventListener('message', ({ data: msg }) => {
         approvals: isTerminal ? undefined : prev?.approvals,
         externalApprovals: isTerminal ? undefined : prev?.externalApprovals,
         sto: prev?.sto,   ti: prev?.ti,   ssca: prev?.ssca, cd: prev?.cd,
-        stoScan: prev?.stoScan,
       });
+      if (state.detailExecId === ex.planExecutionId) syncExecutionSto();
       // A status change (e.g. RUNNING → ABORTED after an abort) must reflect
       // immediately rather than waiting for the throttled auto-render window.
       if (prev && prev.status !== status) {
@@ -821,11 +821,13 @@ window.addEventListener('message', ({ data: msg }) => {
       break;
 
     case 'STO_SCAN': {
-      // Scope to the specific execution so one run's findings can't bleed onto
-      // another cached execution (e.g. while browsing history).
-      const target = state.executions.get((msg as any).planExecutionId);
-      if (target) target.stoScan = (msg as any).stoScan;
-      break;
+      const update = msg as StoSelectionResult;
+      if (!isCurrentStoResult(stoSelection, update)) return;
+      const changed = JSON.stringify(stoResult) !== JSON.stringify(update.result);
+      stoResult = update.result;
+      state.activeDetailTab = securityTabState(state.activeDetailTab, stoResult).activeTab;
+      if (changed) scheduleRender(true);
+      return;
     }
 
     case 'TI_SUMMARY':
@@ -964,8 +966,8 @@ window.addEventListener('message', ({ data: msg }) => {
         approvals: (msg.approval as ExecState['approvals']) ?? prev?.approvals,
         externalApprovals: (msg.externalApproval as ExecState['externalApprovals']) ?? prev?.externalApprovals,
         sto: msg.sto,   ti: msg.ti,   ssca: msg.ssca, cd: msg.cd,
-        stoScan: prev?.stoScan,
       });
+      if (state.detailExecId === ex.planExecutionId) syncExecutionSto();
       // Force an immediate render when the execution first loads (prev absent)
       // or its status changes (e.g. RUNNING → ABORTED), bypassing render throttle.
       if (!prev || prev.status !== status) {
@@ -1374,6 +1376,7 @@ function render(): void {
   const aiSelectionStart = wasAIFocused ? activeElement.selectionStart : null;
   const aiSelectionEnd = wasAIFocused ? activeElement.selectionEnd : null;
 
+  syncExecutionSto();
   document.getElementById('root')!.innerHTML = build();
   bind();
 
@@ -2778,58 +2781,63 @@ const SHIELD = '<svg width="13" height="13" viewBox="0 0 12 12"><path d="M6 1.5 
 const EXT_LINK = '<svg width="11" height="11" viewBox="0 0 12 12"><path d="M4.5 2 H10 V7.5 M10 2 L5 7 M3 4 V10 H9" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function securityTabBody(ex: ExecState): string {
-  const s = ex.stoScan;
-  if (!s) {
-    return `<div class="tb tb-sec"><div class="sec-skipped">${SHIELD}<div>
-      <div class="sec-skipped-t">No security scan</div>
-      <div class="sec-skipped-d">This pipeline has no security scan configured.</div>
+  const summary = stoResult?.state === 'loaded' ? stoResult.summary : undefined;
+  const empty = (title: string, detail: string) => `<div class="tb tb-sec"><div class="sec-skipped">${SHIELD}<div>
+      <div class="sec-skipped-t">${title}</div><div class="sec-skipped-d">${detail}</div>
     </div></div></div>`;
-  }
+  if (!summary) return empty('Loading security results…', 'Checking this execution for STO results.');
 
-  if (s.skipped) {
-    return `<div class="tb tb-sec"><div class="sec-skipped">${SHIELD}<div>
-      <div class="sec-skipped-t">Security scan skipped</div>
-      <div class="sec-skipped-d">Earlier stage failed — scan did not run on this execution.</div>
-    </div></div></div>`;
-  }
+  const { scanners, running, skipped } = scannerDetails(summary, ex.executionGraph);
+  if (skipped) return empty('Security scan skipped', 'The scanner steps were skipped in this execution.');
+  if (!summary.recorded && !running) return empty('No recorded scans', 'STO has no scan results for this execution.');
 
   const cats: Array<['critical' | 'high' | 'medium' | 'low' | 'info' | 'exempted', string, string]> = [
     ['critical', 'Critical', 'crit'], ['high', 'High', 'high'], ['medium', 'Medium', 'med'],
     ['low', 'Low', 'low'], ['info', 'Info', 'info'], ['exempted', 'Exempted', 'exempt'],
   ];
 
-  let totalFindings = 0, newCount = 0;
+  const counts = summary.counts;
+  const { active, total, newActive, newTotal } = executionCounts(counts);
+  const newCount = newTotal ?? newActive;
   const tiles = cats.map(([id, label, kind]) => {
-    const v: SevCount = s[id] ?? { total: 0, new: 0 };
-    totalFindings += v.total; newCount += v.new;
-    const newBadge = v.new > 0
+    const v = severityCounts(counts, id);
+    const newBadge = (v.new ?? 0) > 0
       ? `<span class="sev-new" title="${v.new} new in this scan"><span class="sev-new-arrow">▲</span>${v.new} new</span>` : '';
     return `<button class="sev sev-${kind} ${v.total === 0 ? 'is-empty' : ''}">
       <span class="sev-top"><span class="sev-lbl">${esc(label)}</span>${newBadge}</span>
-      <span class="sev-n">${v.total}</span>
+      <span class="sev-n">${v.total ?? '—'}</span>
     </button>`;
   }).join('');
 
-  const tools = s.tools.map(t => `<span class="sec-tool">${esc(t)}</span>`).join('');
-  const live = s.running ? `<span class="sec-scan-live"><span class="sec-scan-live-dot"></span> scanning…</span>` : '';
-  const newTotalRow = newCount > 0
-    ? `<div class="sec-total-row sec-total-row-new"><span class="sec-total-l"><span class="sec-new-ic">▲</span>New in this scan</span><span class="sec-total-n sec-total-n-new">${newCount}</span></div>` : '';
-  const stoBtn = s.stoUrl
-    ? `<a class="sec-sto-btn" data-action="openUrl" data-url="${esc(s.stoUrl)}">${SHIELD}<span class="sec-sto-l">Open in Harness STO</span>${EXT_LINK}</a>`
+  const tools = new Map<string, Set<string>>();
+  for (const { name, status } of scanners) {
+    if (!name) continue;
+    const statuses = tools.get(name) ?? new Set<string>();
+    if (status) statuses.add(status);
+    tools.set(name, statuses);
+  }
+  const toolTags = [...tools].map(([name, statuses]) =>
+    `<span class="sec-tool" title="${esc([...statuses].join(', '))}">${esc(name)}</span>`).join('');
+  const live = running ? `<span class="sec-scan-live"><span class="sec-scan-live-dot"></span> scanning…</span>` : '';
+  const newTotalRow = (newCount ?? 0) > 0
+    ? `<div class="sec-total-row sec-total-row-new"><span class="sec-total-l"><span class="sec-new-ic">▲</span>${newTotal === undefined ? 'New active findings' : 'New in this scan'}</span><span class="sec-total-n sec-total-n-new">${newCount}</span></div>` : '';
+  const stoUrl = ex.harnessUrl?.replace(/\/pipeline$/, '/security');
+  const stoBtn = stoUrl
+    ? `<a class="sec-sto-btn" data-action="openUrl" data-url="${esc(stoUrl)}">${SHIELD}<span class="sec-sto-l">Open in Harness STO</span>${EXT_LINK}</a>`
     : '';
 
   return `<div class="tb tb-sec">
     <div class="sec-scan-bar">
       <div class="sec-scan-l">${SHIELD}<span class="sec-scan-ttl">Security scan</span>${live}</div>
-      <div class="sec-scan-r">${tools}</div>
+      <div class="sec-scan-r">${toolTags}</div>
     </div>
     <div class="sec-grid">${tiles}</div>
     <div class="sec-total">
-      <div class="sec-total-row"><span class="sec-total-l">Total findings</span><span class="sec-total-n">${totalFindings}</span></div>
+      <div class="sec-total-row"><span class="sec-total-l">${total === undefined ? 'Active findings' : 'Total findings'}</span><span class="sec-total-n">${total ?? active ?? '—'}</span></div>
       ${newTotalRow}
     </div>
     ${stoBtn}
-    <div class="sec-meta">Scan triggered automatically by this pipeline. Findings include container images, IaC, SCA dependencies, and SAST.</div>
+    <div class="sec-meta">Findings reported by STO for this execution.</div>
   </div>`;
 }
 
@@ -3336,7 +3344,7 @@ function execCard(ex: ExecState): string {
     const mi = ex.moduleInfo as any;
     const tabs: string[] = [];
 
-    const at = state.activeDetailTab;
+    const { visible: securityVisible, activeTab: at } = securityTabState(state.activeDetailTab, stoResult);
     const tabBtn = (tab: string, label: string, badge = '') =>
       `<button class="tab${at === tab ? ' on' : ''}" data-action="switchDetailTab" data-tab="${tab}">${label}${badge}</button>`;
 
@@ -3353,11 +3361,11 @@ function execCard(ex: ExecState): string {
       tabs.push(tabBtn('cd', 'Deploy'));
     }
 
-    // Security tab (STO module) — badge shows NEW critical+high (design intent)
-    if (mi?.sto || ex.stoScan) {
-      const s = ex.stoScan;
-      const newCritHigh = s ? s.critical.new + s.high.new : 0;
-      const badge = newCritHigh > 0 ? `<span class="tab-badge">${newCritHigh}</span>` : '';
+    // Both YAML versions can have STO results even without a module flag.
+    if (securityVisible) {
+      const counts = stoResult?.state === 'loaded' ? stoResult.summary.counts : undefined;
+      const { newCriticalHigh } = executionCounts(counts);
+      const badge = (newCriticalHigh ?? 0) > 0 ? `<span class="tab-badge">${newCriticalHigh}</span>` : '';
       tabs.push(tabBtn('sec', 'Security', badge));
     }
 
