@@ -8,7 +8,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 
 ### Prerequisites
 
-- **Node.js** 18 or higher
+- **Node.js** 20.18.1 or higher to install development dependencies and build or package the extension
 - **VS Code** 1.85.0 or higher
 - **Git**
 
@@ -19,8 +19,8 @@ Thank you for your interest in contributing! This guide will help you get starte
 git clone https://github.com/harness/harness-vscode-extension
 cd harness-vscode-extension
 
-# Install dependencies
-npm install
+# Install the dependencies from the lockfile
+npm ci
 
 # Build the extension
 npm run compile
@@ -55,11 +55,9 @@ This uses `esbuild` to bundle the extension into `dist/` directory.
 
 ### Create VSIX Package
 
-```bash
-# Install vsce if you don't have it
-npm install -g @vscode/vsce
+Use the `vsce` version installed from the project's lockfile:
 
-# Package the extension
+```bash
 npm run package
 ```
 
@@ -162,7 +160,7 @@ chore: Bump dependencies
 
 ### Pre-release Checklist
 
-1. Update version in `package.json`
+1. Run `npm version <version> --no-git-tag-version` to update `package.json` and `package-lock.json` together
 2. Update `CHANGELOG.md` with release notes
 3. Test VSIX package locally
 4. Commit changes: `chore: Bump version to 0.x.x`
@@ -171,10 +169,10 @@ chore: Bump dependencies
 
 ```bash
 # Login (first time only)
-vsce login harness
+npm exec -- vsce login harness
 
 # Publish
-vsce publish
+npm exec -- vsce publish
 ```
 
 **Note:** Only maintainers with publisher access can publish.
