@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.13]
+
+### Fixed
+- **Security tab for v1 and legacy pipelines**: The selected execution’s STO results now drive the severity tiles, new Critical + High badge, and scanner status. The tab distinguishes no recorded scans from a completed scan with zero findings and hides when STO results cannot be loaded, without affecting other tabs.
+
 ## [0.1.12] - 2026-11-26
 
 ### Fixed
