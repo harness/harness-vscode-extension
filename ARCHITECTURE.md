@@ -379,7 +379,7 @@ harness.pat                        → Personal Access Token (encrypted)
 | **State Management** | VS Code context/globalState |
 | **Feature Flags** | Split.io (FME SDK) |
 | **Build Tool** | esbuild |
-| **Packaging** | vsce |
+| **Packaging** | `npm run package` uses the lockfile's `vsce`. The VSIX ships the esbuild bundles, not loose `node_modules` or compiled tests. |
 | **AI Integration** | MCP (Model Context Protocol) |
 
 ---
